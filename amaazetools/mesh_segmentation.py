@@ -28,17 +28,29 @@ def poisson_median(W, g, min_iter=50):
 
     n = W.shape[0]
     # Poisson source term
-    Kg, _ = gl.LabelsToVec(g)
+    labels_to_vec = getattr(gl, "LabelsToVec", None)
+    if callable(labels_to_vec):
+        Kg, _ = labels_to_vec(g)
+    else:
+        Kg = gl.utils.labels_to_onehot(g).T
     b = Kg.T - np.mean(Kg, axis=1)
 
     # Setup matrices
-    D = gl.degree_matrix(W, p=-1)
+    degree_matrix = getattr(gl, "degree_matrix", None)
+    degrees = getattr(gl, "degrees", None)
+    if callable(degree_matrix) and callable(degrees):
+        D = degree_matrix(W, p=-1)
+        degree_vector = degrees(W)
+    else:
+        graph = gl.graph(W)
+        D = graph.degree_matrix(p=-1)
+        degree_vector = graph.degree_vector()
     P = D * W.transpose()
     Db = D * b
 
     v = np.max(Kg, axis=0)
     v = v / np.sum(v)
-    vinf = gl.degrees(W) / np.sum(gl.degrees(W))
+    vinf = degree_vector / np.sum(degree_vector)
     RW = W.transpose() * D
     u = np.zeros_like(b)
     # Number of iterations
@@ -77,6 +89,30 @@ def poisson_energy(u, l):
     return total
 
 
+def _poisson_scores(W, ind, classes, algorithm, min_iter=1000):
+    """Return Poisson scores from either supported GraphLearning API."""
+    if algorithm == "poisson2":
+        poisson2 = getattr(gl, "poisson2", None)
+        if callable(poisson2):
+            scores, _ = poisson2(W, ind, classes, min_iter=min_iter, solver="")
+            return scores
+
+    poisson = getattr(gl, "poisson", None)
+    if callable(poisson):
+        scores, _ = poisson(W, ind, classes, min_iter=min_iter)
+        return scores
+
+    ssl_module = getattr(gl, "ssl", None)
+    modern_poisson = getattr(ssl_module, "poisson", None)
+    if callable(modern_poisson):
+        model = modern_poisson(W, solver="gradient_descent", min_iter=min_iter)
+        return model.fit(ind, classes).T
+
+    raise AttributeError(
+        "GraphLearning does not expose a supported Poisson learning API"
+    )
+
+
 def poisson_kmeans(
     W, num_classes, ind=None, algorithm="poisson2", print_info=False,
 ):
@@ -111,10 +147,7 @@ def poisson_kmeans(
     E = None
     while not converged:
         centroids.append(ind)
-        if algorithm == "poisson2":
-            u, _ = gl.poisson2(W, ind, classes, min_iter=1000, solver="")
-        else:
-            u, _ = gl.poisson(W, ind, classes, min_iter=1000)
+        u = _poisson_scores(W, ind, classes, algorithm)
         u = u.T
         u = u - np.mean(u, axis=0)
         l = np.argmax(u, axis=1)
